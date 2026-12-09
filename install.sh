@@ -38,7 +38,7 @@ case "$(uname -m)" in
 esac
 VERIFY=1
 # Accepted apt-repo signing key fingerprints ("Claude Code Release Signing"),
-# space-separated. Verification passes if InRelease is signed by the PRIMARY of
+# space-separated. Verification passes if the Release file is signed by the PRIMARY of
 # ANY of these — so during a key rotation you can list old+new together (and
 # paste the new armored key into anthropic_keys below) and installs keep working
 # through the changeover. The pinned keys are genuine independently: the same
@@ -156,7 +156,7 @@ KEY_EOF
 }
 
 # Fetch the package index and verify it chains from the pinned key:
-#   pinned key → InRelease (GPG signature) → Release → SHA256(Packages).
+#   pinned key → InRelease or Release.gpg (GPG signature) → Release → SHA256(Packages).
 # Leaves a trusted $TMP/Packages behind. From there each .deb carries its own
 # SHA256 in the (now-verified) index, completing the chain to the download.
 fetch_verified_index() {
@@ -170,16 +170,54 @@ fetch_verified_index() {
   log "Verifying repository signature against pinned Anthropic key(s): $PINNED_FPS …"
   export GNUPGHOME="$TMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
   anthropic_keys | gpg --batch --quiet --import 2>/dev/null || die "failed to import pinned key(s)"
-  curl -fsSL "$REPO/dists/stable/InRelease" -o "$TMP/InRelease" || die "could not fetch InRelease"
-  gpg --batch --status-fd 3 --output "$TMP/Release" --decrypt "$TMP/InRelease" 3>"$TMP/gpgstatus" 2>/dev/null \
-    || die "InRelease signature verification FAILED"
-  # VALIDSIG's LAST field is the primary key fingerprint; the first is the
-  # signing (sub)key. Matching the primary means routine subkey rotation under
-  # the same primary key keeps verifying without any change here; the allowlist
-  # ($PINNED_FPS) additionally lets old+new primaries coexist during a rotation.
-  primary_fpr="$(awk '$2=="VALIDSIG"{print $NF; exit}' "$TMP/gpgstatus")"
-  fpr_allowed "$primary_fpr" \
-    || die "InRelease is not signed by a pinned Anthropic key (got '${primary_fpr:-none}'; allowed: $PINNED_FPS) — refusing to proceed"
+  # Prefer the inline-signed InRelease; fall back to Release + detached
+  # Release.gpg (Anthropic switched to the latter in Dec 2026). Either way the
+  # Release text we parse below is exactly what the signature covers. Only a
+  # genuine 404 triggers the fallback; any other fetch error aborts.
+  local inrel_code
+  inrel_code="$(curl -sSL -w '%{http_code}' "$REPO/dists/stable/InRelease" -o "$TMP/InRelease" 2>/dev/null || true)"
+  if [ "$inrel_code" = "200" ]; then
+    gpg --batch --status-fd 3 --output "$TMP/Release" --decrypt "$TMP/InRelease" 3>"$TMP/gpgstatus" 2>/dev/null \
+      || die "InRelease signature verification FAILED"
+  elif [ "$inrel_code" = "404" ]; then
+    curl -fsSL "$REPO/dists/stable/Release" -o "$TMP/Release" \
+      || die "could not fetch InRelease or Release"
+    curl -fsSL "$REPO/dists/stable/Release.gpg" -o "$TMP/Release.gpg" \
+      || die "could not fetch Release.gpg (detached signature)"
+    gpg --batch --status-fd 3 --verify "$TMP/Release.gpg" "$TMP/Release" 3>"$TMP/gpgstatus" 2>/dev/null \
+      || die "Release signature verification FAILED"
+  else
+    die "could not fetch InRelease (HTTP ${inrel_code:-error})"
+  fi
+  # Judge each signature on its own (status lines are grouped by NEWSIG). A
+  # signature counts only if it is a clean GOODSIG — gpg exits 0 even for an
+  # expired or revoked key (EXPKEYSIG/REVKEYSIG) or an expired signature
+  # (EXPSIG), so the exit code alone isn't enough — AND its VALIDSIG names an
+  # allow-listed primary. VALIDSIG's LAST field is the primary fingerprint (the
+  # first is the signing subkey), so routine subkey rotation keeps verifying;
+  # $PINNED_FPS lets old+new primaries coexist during a rotation, and a
+  # dual-signed Release passes as long as one signature is clean and pinned.
+  # (Revocation is only known if it is part of the pinned key block — nothing
+  # is fetched from keyservers.)
+  local sigs primary_fpr="" sig_state sig_fpr
+  sigs="$(awk '
+    function flush() { if (seen) print (bad ? "bad" : (good ? "good" : "none")), (fpr == "" ? "-" : fpr); seen = good = bad = 0; fpr = "" }
+    $1 != "[GNUPG:]" { next }
+    $2 == "NEWSIG"   { flush(); seen = 1; next }
+    $2 == "GOODSIG"  { seen = 1; good = 1 }
+    $2 ~ /^(EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG)$/ { seen = 1; bad = 1 }
+    $2 == "VALIDSIG" { seen = 1; fpr = $NF }
+    END { flush() }
+  ' "$TMP/gpgstatus")"
+  while read -r sig_state sig_fpr; do
+    if [ "$sig_state" = good ] && fpr_allowed "$sig_fpr"; then primary_fpr="$sig_fpr"; break; fi
+  done <<< "$sigs"
+  if [ -z "$primary_fpr" ]; then
+    if grep -qE '^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG) ' "$TMP/gpgstatus"; then
+      die "repository signature uses an expired or revoked key ($(grep -oE '(EXPKEYSIG|REVKEYSIG|EXPSIG)' "$TMP/gpgstatus" | sort -u | paste -sd' ' -)) — refusing to proceed"
+    fi
+    die "Release is not signed by a pinned Anthropic key (got '$(awk '$2=="VALIDSIG"{print $NF}' "$TMP/gpgstatus" | paste -sd' ' -)'; allowed: $PINNED_FPS) — refusing to proceed"
+  fi
   ok "repository signature valid (signed by Anthropic)"
   local want
   want=$(awk '/^SHA256:/{f=1;next} /^[^ ]/{f=0} f && $3=="main/binary-'"$ARCH"'/Packages"{print $1}' "$TMP/Release" | head -1)
