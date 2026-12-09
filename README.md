@@ -25,8 +25,8 @@ Later updates: `~/Apps/claude-desktop/install.sh`. There's no auto-update.
 ./install.sh --check      # verify the repo signature only
 ```
 
-Uninstall: `~/Apps/claude-desktop/uninstall.sh` (add `--purge` to also delete
-`~/.config/Claude`).
+Uninstall: `~/Apps/claude-desktop/uninstall.sh` keeps your data; add `--purge` to also delete
+`~/.config/Claude` and your flags file.
 
 ## Requirements
 

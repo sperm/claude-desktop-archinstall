@@ -353,7 +353,7 @@ cat > "$APP/uninstall.sh" <<'UNINSTALL_EOF'
 #!/usr/bin/env bash
 # Uninstall the isolated Claude Desktop install.
 #   ./uninstall.sh            # remove app + integration, keep settings
-#   ./uninstall.sh --purge    # also delete ~/.config/Claude
+#   ./uninstall.sh --purge    # also delete ~/.config/Claude and your flags file
 #   ./uninstall.sh --yes      # don't prompt before deleting the app directory
 set -euo pipefail
 APP="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -382,8 +382,11 @@ gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || tr
 
 if [ "$PURGE" -eq 1 ]; then
   echo "Purging user data..."; rm -rfv "$HOME/.config/Claude"
+  rm -fv "${XDG_CONFIG_HOME:-$HOME/.config}/$id-flags.conf"
 else
   echo "Keeping user data at ~/.config/Claude (use --purge to remove it)."
+  flags="${XDG_CONFIG_HOME:-$HOME/.config}/$id-flags.conf"
+  if [ -f "$flags" ]; then echo "Keeping your flags at $flags."; fi
 fi
 
 # Root-owned Arch adaptation shims live outside this directory; remind only.
