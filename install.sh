@@ -375,6 +375,12 @@ done
 # a secondary uninstall must not remove them.
 if [ "$id" = "claude-desktop" ]; then
   rm -fv "$HOME/.local/share/mime/packages/com.anthropic.Claude.xml"
+  # The app may have re-created its own menu entry since install; only the
+  # app-generated file is removed, never one a user wrote.
+  app_entry="$HOME/.local/share/applications/com.anthropic.Claude.desktop"
+  if [ -f "$app_entry" ] && grep -qx 'X-Claude-Generated=true' "$app_entry"; then
+    rm -fv "$app_entry"
+  fi
 fi
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 update-mime-database "$HOME/.local/share/mime" 2>/dev/null || true
