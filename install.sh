@@ -467,7 +467,7 @@ EOF
     echo "MimeType=x-scheme-handler/claude;application/vnd.anthropic.mcpb;application/vnd.anthropic.skill;"
   fi
   cat <<EOF
-Actions=NewChat;NewCode;
+Actions=NewChat;NewCode;ContinueLast;NeedsInput;
 
 [Desktop Action NewChat]
 Name=New Chat
@@ -476,8 +476,29 @@ Exec=$APP/launch.sh "claude://claude.ai/new?surface=chat&source=desktop_action"
 [Desktop Action NewCode]
 Name=New Claude Code Session
 Exec=$APP/launch.sh "claude://code/new?source=desktop_action"
+
+[Desktop Action ContinueLast]
+Name=Continue Last Claude Code Session
+Exec=$APP/launch.sh "claude://code/continue?session=last&source=desktop_action"
+
+[Desktop Action NeedsInput]
+Name=Sessions Waiting for You
+Exec=$APP/launch.sh "claude://code/needs-input?source=desktop_action"
 EOF
 } > "$HOME/.local/share/applications/$ID.desktop"
+
+# The app writes its own menu entry (com.anthropic.Claude.desktop, marked
+# X-Claude-Generated=true). It runs plain `claude-desktop` via PATH, and
+# ~/.local/bin usually isn't on the PATH a compositor or launcher sees
+# (Hyprland, Sway, …), so TryExec fails and rofi/wofi/fuzzel hide it — or,
+# where it does resolve, it shows up as a duplicate of the entry above.
+# Remove it; ours uses absolute paths and carries the same actions. Only the
+# app-generated file is touched, never one a user wrote.
+app_entry="$HOME/.local/share/applications/com.anthropic.Claude.desktop"
+if [ "$PRIMARY" -eq 1 ] && [ -f "$app_entry" ] && grep -qx 'X-Claude-Generated=true' "$app_entry"; then
+  rm -f "$app_entry"
+  ok "removed the app's own menu entry (replaced by $ID.desktop)"
+fi
 
 if [ "$PRIMARY" -eq 1 ] && [ -f "$APP/resources/linux-mime/com.anthropic.Claude.xml" ]; then
   mkdir -p "$HOME/.local/share/mime/packages"
