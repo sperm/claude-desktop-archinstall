@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
     --name) NAME="$2"; shift ;;
     --insecure-skip-verify) VERIFY=0 ;;
     --check) CHECK_ONLY=1 ;;
-    -h|--help) sed -n '2,30p' "$0" 2>/dev/null || echo "see https://github.com/vcostin/claude-desktop-archinstall"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" 2>/dev/null || echo "see https://github.com/sperm/claude-desktop-archinstall"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
