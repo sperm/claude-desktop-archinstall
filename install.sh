@@ -156,7 +156,7 @@ KEY_EOF
 }
 
 # Fetch the package index and verify it chains from the pinned key:
-#   pinned key → InRelease (GPG signature) → Release → SHA256(Packages).
+#   pinned key → InRelease or Release+Release.gpg (GPG signature) → Release → SHA256(Packages).
 # Leaves a trusted $TMP/Packages behind. From there each .deb carries its own
 # SHA256 in the (now-verified) index, completing the chain to the download.
 fetch_verified_index() {
@@ -170,16 +170,25 @@ fetch_verified_index() {
   log "Verifying repository signature against pinned Anthropic key(s): $PINNED_FPS …"
   export GNUPGHOME="$TMP/gnupg"; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
   anthropic_keys | gpg --batch --quiet --import 2>/dev/null || die "failed to import pinned key(s)"
-  curl -fsSL "$REPO/dists/stable/InRelease" -o "$TMP/InRelease" || die "could not fetch InRelease"
-  gpg --batch --status-fd 3 --output "$TMP/Release" --decrypt "$TMP/InRelease" 3>"$TMP/gpgstatus" 2>/dev/null \
-    || die "InRelease signature verification FAILED"
+  # Prefer the inline-signed InRelease; the repo no longer serves it and now
+  # publishes Release + a detached Release.gpg, so fall back to that. Both
+  # paths feed the same VALIDSIG fingerprint check below.
+  if curl -fsSL "$REPO/dists/stable/InRelease" -o "$TMP/InRelease" 2>/dev/null; then
+    gpg --batch --status-fd 3 --output "$TMP/Release" --decrypt "$TMP/InRelease" 3>"$TMP/gpgstatus" 2>/dev/null \
+      || die "InRelease signature verification FAILED"
+  else
+    curl -fsSL "$REPO/dists/stable/Release" -o "$TMP/Release" || die "could not fetch Release"
+    curl -fsSL "$REPO/dists/stable/Release.gpg" -o "$TMP/Release.gpg" || die "could not fetch Release.gpg"
+    gpg --batch --status-fd 3 --verify "$TMP/Release.gpg" "$TMP/Release" 3>"$TMP/gpgstatus" 2>/dev/null \
+      || die "Release signature verification FAILED"
+  fi
   # VALIDSIG's LAST field is the primary key fingerprint; the first is the
   # signing (sub)key. Matching the primary means routine subkey rotation under
   # the same primary key keeps verifying without any change here; the allowlist
   # ($PINNED_FPS) additionally lets old+new primaries coexist during a rotation.
   primary_fpr="$(awk '$2=="VALIDSIG"{print $NF; exit}' "$TMP/gpgstatus")"
   fpr_allowed "$primary_fpr" \
-    || die "InRelease is not signed by a pinned Anthropic key (got '${primary_fpr:-none}'; allowed: $PINNED_FPS) — refusing to proceed"
+    || die "repository index is not signed by a pinned Anthropic key (got '${primary_fpr:-none}'; allowed: $PINNED_FPS) — refusing to proceed"
   ok "repository signature valid (signed by Anthropic)"
   local want
   want=$(awk '/^SHA256:/{f=1;next} /^[^ ]/{f=0} f && $3=="main/binary-'"$ARCH"'/Packages"{print $1}' "$TMP/Release" | head -1)
